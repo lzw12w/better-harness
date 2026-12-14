@@ -1,0 +1,26 @@
+{
+  "name": "better-harness",
+  "version": "0.1.0",
+  "description": "Local AI coding agent harness profiler & optimizer for Claude Code, Codex, and Antigravity",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "bh": "./dist/cli.js",
+    "better-harness": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc && chmod +x dist/cli.js",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}
