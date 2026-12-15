@@ -119,9 +119,26 @@ export function formatTerminalReport(
               : m.grade === "noisy"
                 ? c.magenta("[NOISY  ]")
                 : c.green("[HEALTHY]");
+        const srcTag =
+          m.probeStatus === "probed"
+            ? c.green("probed")
+            : m.probeStatus === "disk-cache"
+              ? c.cyan("cache ")
+              : m.probeStatus === "timeout"
+                ? c.yellow("t/o   ")
+                : m.probeStatus === "failed"
+                  ? c.red("err   ")
+                  : c.dim("est   ");
         lines.push(
-          `  ${badge} ${padRight(`${m.agent}:${m.name}`, 28)} tools=${padLeft(String(m.toolCount), 2)} | schema=${padLeft(formatTokens(m.schemaTokensEstimate), 6)}/t | calls=${padLeft(String(m.callCount), 4)} | avgResp=${padLeft(formatTokens(m.avgResponseTokens), 6)}`
+          `  ${badge} ${padRight(`${m.agent}:${m.name}`, 28)} tools=${padLeft(String(m.toolCount), 2)} | schema=${padLeft(formatTokens(m.schemaTokensEstimate), 6)}/t (${srcTag}) | calls=${padLeft(String(m.callCount), 4)} | avgResp=${padLeft(formatTokens(m.avgResponseTokens), 6)}`
         );
+        if (m.heaviestTools && m.heaviestTools.length > 0 && section === "mcp") {
+          lines.push(
+            c.dim(
+              `            heaviest: ${m.heaviestTools.slice(0, 3).map((t) => `${t.name}(${t.schemaTokens}t)`).join(", ")}`
+            )
+          );
+        }
       }
     }
     lines.push("");

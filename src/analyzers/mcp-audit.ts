@@ -86,12 +86,15 @@ export function analyzeMcpAudit(data: CollectedHarnessData): McpAuditReport {
   let noisyCount = 0;
 
   for (const { config, callCount, errorCount, totalResponseChars, tools } of serverMap.values()) {
+    const probeStatus =
+      config.probeStatus ??
+      (config.schemaBytes !== undefined ? "disk-cache" : "estimated");
     let schemaTokensEstimate = config.schemaTokensEstimate ?? 0;
-    let schemaEstimated = false;
+    const schemaEstimated =
+      probeStatus !== "probed" && probeStatus !== "disk-cache";
     const toolCount = config.toolCount ?? Math.max(tools.size, 1);
 
     if (schemaTokensEstimate <= 0) {
-      schemaEstimated = true;
       schemaTokensEstimate = config.toolCount ? config.toolCount * 350 : 2000;
     }
 
@@ -137,6 +140,9 @@ export function analyzeMcpAudit(data: CollectedHarnessData): McpAuditReport {
       toolCount,
       schemaTokensEstimate,
       schemaEstimated,
+      probeStatus,
+      probeError: config.probeError,
+      heaviestTools: config.heaviestTools,
       turnsExposed,
       estimatedSchemaTaxTokens,
       callCount,

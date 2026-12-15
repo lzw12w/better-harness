@@ -91,11 +91,11 @@ export function formatMarkdownReport(
         `Summary: **${report.mcpAudit.zombieCount}** zombie, **${report.mcpAudit.lowRoiCount}** low-ROI, **${report.mcpAudit.noisyCount}** noisy.`
       );
       lines.push("");
-      lines.push("| Agent | Server | Grade | Tools | Schema/Turn | Schema Tax | Calls | Avg Resp |");
-      lines.push("|---|---|---|---:|---:|---:|---:|---:|");
+      lines.push("| Agent | Server | Grade | Source | Tools | Schema/Turn | Schema Tax | Calls | Avg Resp |");
+      lines.push("|---|---|---|---|---:|---:|---:|---:|---:|");
       for (const m of report.mcpAudit.servers) {
         lines.push(
-          `| ${m.agent} | \`${mdEscape(m.name)}\` | **${m.grade}** | ${m.toolCount} | ${formatTokens(m.schemaTokensEstimate)}${m.schemaEstimated ? "*" : ""} | ${formatTokens(m.estimatedSchemaTaxTokens)} | ${m.callCount} | ${formatTokens(m.avgResponseTokens)} |`
+          `| ${m.agent} | \`${mdEscape(m.name)}\` | **${m.grade}** | ${m.probeStatus} | ${m.toolCount} | ${formatTokens(m.schemaTokensEstimate)}${m.schemaEstimated ? "*" : ""} | ${formatTokens(m.estimatedSchemaTaxTokens)} | ${m.callCount} | ${formatTokens(m.avgResponseTokens)} |`
         );
       }
     }

@@ -12,6 +12,7 @@ import type {
 } from "../types.js";
 import {
   extractCommandPrefix,
+  extractMcpTransport,
   normalizeTimestamp,
   parseJsonl,
   safeReadJson,
@@ -166,17 +167,18 @@ export function scanClaudeAdapter(options: {
     }
   }
 
-  // 2. Config & MCPs from ~/.claude.json and ~/.claude/settings.json
+  // 2. Config & MCPs from ~/.claude.json, ~/.claude/settings.json, and <project>/.mcp.json
   const claudeJson = safeReadJson<Record<string, unknown>>(claudeJsonPath);
   if (claudeJson) {
     const globalMcps = claudeJson.mcpServers as Record<string, unknown> | undefined;
     if (globalMcps && typeof globalMcps === "object") {
-      for (const name of Object.keys(globalMcps)) {
+      for (const [name, entry] of Object.entries(globalMcps)) {
         mcpConfigs.push({
           name,
           agent: "claude",
           scope: "global",
           configPath: claudeJsonPath,
+          transport: extractMcpTransport(entry),
         });
       }
     }
@@ -187,13 +189,14 @@ export function scanClaudeAdapter(options: {
         if (projectFilter && !projPath.startsWith(projectFilter)) continue;
         const projMcps = projObj?.mcpServers as Record<string, unknown> | undefined;
         if (projMcps && typeof projMcps === "object") {
-          for (const name of Object.keys(projMcps)) {
+          for (const [name, entry] of Object.entries(projMcps)) {
             mcpConfigs.push({
               name,
               agent: "claude",
               scope: "project",
               projectPath: projPath,
               configPath: claudeJsonPath,
+              transport: extractMcpTransport(entry),
             });
           }
         }
@@ -220,13 +223,34 @@ export function scanClaudeAdapter(options: {
   if (settingsJson) {
     const settingsMcps = settingsJson.mcpServers as Record<string, unknown> | undefined;
     if (settingsMcps && typeof settingsMcps === "object") {
-      for (const name of Object.keys(settingsMcps)) {
+      for (const [name, entry] of Object.entries(settingsMcps)) {
         if (!mcpConfigs.some((m) => m.name === name && m.scope === "global")) {
           mcpConfigs.push({
             name,
             agent: "claude",
             scope: "global",
             configPath: settingsJsonPath,
+            transport: extractMcpTransport(entry),
+          });
+        }
+      }
+    }
+  }
+
+  if (projectFilter) {
+    const projMcpJsonPath = path.join(projectFilter, ".mcp.json");
+    const projMcpJson = safeReadJson<Record<string, unknown>>(projMcpJsonPath);
+    const projMcps = projMcpJson?.mcpServers as Record<string, unknown> | undefined;
+    if (projMcps && typeof projMcps === "object") {
+      for (const [name, entry] of Object.entries(projMcps)) {
+        if (!mcpConfigs.some((m) => m.name === name && m.projectPath === projectFilter)) {
+          mcpConfigs.push({
+            name,
+            agent: "claude",
+            scope: "project",
+            projectPath: projectFilter,
+            configPath: projMcpJsonPath,
+            transport: extractMcpTransport(entry),
           });
         }
       }

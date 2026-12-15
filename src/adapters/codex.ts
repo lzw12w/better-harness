@@ -12,6 +12,7 @@ import type {
 } from "../types.js";
 import {
   extractCommandPrefix,
+  extractMcpTransport,
   normalizeTimestamp,
   parseJsonl,
   safeReadText,
@@ -156,12 +157,13 @@ export async function scanCodexAdapter(options: {
     const parsed = parseToml(configText);
     const mcpServers = parsed.mcp_servers as Record<string, unknown> | undefined;
     if (mcpServers && typeof mcpServers === "object") {
-      for (const name of Object.keys(mcpServers)) {
+      for (const [name, entry] of Object.entries(mcpServers)) {
         mcpConfigs.push({
           name,
           agent: "codex",
           scope: "global",
           configPath: configTomlPath,
+          transport: extractMcpTransport(entry),
         });
       }
     }
@@ -416,6 +418,7 @@ export async function scanCodexAdapter(options: {
           schemaBytes: bytes,
           schemaTokensEstimate: estimateBytesTokens(bytes),
           configPath: statePath,
+          probeStatus: "disk-cache",
         });
       }
 

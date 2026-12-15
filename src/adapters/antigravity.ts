@@ -12,6 +12,7 @@ import type {
 } from "../types.js";
 import {
   extractCommandPrefix,
+  extractMcpTransport,
   normalizeTimestamp,
   parseJsonl,
   safeReadJson,
@@ -109,13 +110,14 @@ export function scanAntigravityAdapter(options: {
   if (mcpJson) {
     const servers = (mcpJson.mcpServers as Record<string, unknown>) ?? mcpJson;
     if (servers && typeof servers === "object") {
-      for (const name of Object.keys(servers)) {
+      for (const [name, entry] of Object.entries(servers)) {
         if (name === "mcpServers") continue;
         mcpConfigs.push({
           name,
           agent: "antigravity",
           scope: "global",
           configPath: mcpConfigPath,
+          transport: extractMcpTransport(entry),
         });
       }
     }
@@ -143,6 +145,7 @@ export function scanAntigravityAdapter(options: {
           existing.toolCount = files.length;
           existing.schemaBytes = schemaBytes;
           existing.schemaTokensEstimate = estimateBytesTokens(schemaBytes);
+          existing.probeStatus = "disk-cache";
         } else {
           mcpConfigs.push({
             name: entry.name,
@@ -152,6 +155,7 @@ export function scanAntigravityAdapter(options: {
             schemaBytes,
             schemaTokensEstimate: estimateBytesTokens(schemaBytes),
             configPath: serverDir,
+            probeStatus: "disk-cache",
           });
         }
       }

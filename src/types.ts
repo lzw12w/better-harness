@@ -57,6 +57,26 @@ export interface SessionRecord {
   hasCacheTelemetry: boolean;
 }
 
+export type McpTransport =
+  | {
+      type: "stdio";
+      command: string;
+      args?: string[];
+      env?: Record<string, string>;
+    }
+  | {
+      type: "http";
+      url: string;
+      headers?: Record<string, string>;
+    };
+
+export type McpProbeStatus =
+  | "probed"
+  | "disk-cache"
+  | "estimated"
+  | "failed"
+  | "timeout";
+
 export interface McpServerConfig {
   name: string;
   agent: AgentId;
@@ -66,6 +86,10 @@ export interface McpServerConfig {
   schemaBytes?: number;
   schemaTokensEstimate?: number;
   configPath?: string;
+  transport?: McpTransport;
+  probeStatus?: McpProbeStatus;
+  probeError?: string;
+  heaviestTools?: Array<{ name: string; schemaTokens: number }>;
 }
 
 export interface SkillMountPath {
@@ -200,6 +224,9 @@ export interface McpServerAuditEntry {
   toolCount: number;
   schemaTokensEstimate: number;
   schemaEstimated: boolean;
+  probeStatus: McpProbeStatus;
+  probeError?: string;
+  heaviestTools?: Array<{ name: string; schemaTokens: number }>;
   turnsExposed: number;
   estimatedSchemaTaxTokens: number;
   callCount: number;
@@ -350,12 +377,104 @@ export interface Recommendation {
   suggestedAction: string;
 }
 
+export interface InsightsDimensionEntry {
+  summary?: string;
+  examples?: string[];
+}
+
+export interface InsightsNarrative {
+  header?: {
+    title?: string;
+    date_range?: string;
+    commits?: number;
+    hours?: number;
+  };
+  at_a_glance?: {
+    whats_working?: string;
+    whats_hindering?: string;
+    quick_wins?: string;
+    ambitious_workflows?: string;
+  };
+  project_areas?: {
+    areas?: Array<{
+      name: string;
+      session_count: number;
+      description: string;
+    }>;
+  };
+  interaction_style?: {
+    narrative?: string;
+    key_pattern?: string;
+  };
+  execution_dimensions?: {
+    instruction_handling?: InsightsDimensionEntry;
+    tool_execution?: InsightsDimensionEntry;
+    verification_quality?: InsightsDimensionEntry;
+    handoff_quality?: InsightsDimensionEntry;
+  };
+  execution_strengths?: {
+    intro?: string;
+    impressive_workflows?: Array<{
+      title: string;
+      description: string;
+    }>;
+  };
+  reliability_risks?: {
+    intro?: string;
+    categories?: Array<{
+      category: string;
+      description: string;
+      examples?: string[];
+    }>;
+  };
+  suggestions?: {
+    guidance_file_additions?: Array<{
+      target_file: string;
+      addition: string;
+      why: string;
+    }>;
+    capabilities_to_try?: Array<{
+      capability: string;
+      one_liner: string;
+      why_for_you: string;
+      example?: string;
+    }>;
+    usage_patterns?: Array<{
+      title: string;
+      suggestion: string;
+      detail: string;
+      copyable_prompt?: string;
+    }>;
+  };
+  on_the_horizon?: {
+    intro?: string;
+    opportunities?: Array<{
+      title: string;
+      whats_possible: string;
+      how_to_try: string;
+      copyable_prompt?: string;
+    }>;
+  };
+  fun_ending?: {
+    headline?: string;
+    detail?: string;
+  };
+  stats?: {
+    tool_counts?: Record<string, number>;
+    language_counts?: Record<string, number>;
+    goal_categories?: Record<string, number>;
+    friction_counts?: Record<string, number>;
+  };
+}
+
 export interface AuditOptions {
   days: number;
   agents: AgentId[];
   projectFilter?: string;
   redact: boolean;
   homeDir?: string;
+  probeMcp?: boolean;
+  probeTimeoutMs?: number;
 }
 
 export interface FullAuditReport {
@@ -376,5 +495,7 @@ export interface FullAuditReport {
   habitMining: HabitMiningReport;
   modelRouting: ModelRoutingReport;
   recommendations: Recommendation[];
+  languageCounts?: Record<string, number>;
+  insights?: InsightsNarrative;
   warnings: string[];
 }

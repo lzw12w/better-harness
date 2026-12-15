@@ -1,0 +1,11 @@
+Third-Party Notices & Attributions
+====================================
+
+This project incorporates design patterns, report schema conventions, and
+single-file offline HTML insights concepts inspired by:
+
+- awesome-skills/insights (https://github.com/awesome-skills/insights)
+  Licensed under the MIT License.
+  Used for the cross-agent `head_tail` transcript extraction pattern,
+  the `insights` narrative JSON schema (`skills/better-harness/references/insights_schema.md`),
+  and the self-contained single-file HTML insights report structure.

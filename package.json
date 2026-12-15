@@ -1,6 +1,6 @@
 {
   "name": "better-harness",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Local AI coding agent harness profiler & optimizer for Claude Code, Codex, and Antigravity",
   "type": "module",
   "engines": {

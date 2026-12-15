@@ -5,6 +5,7 @@ import type {
   AuditOptions,
   InstalledSkill,
 } from "../types.js";
+import { probeAllMcpConfigs } from "../utils/mcp-probe.js";
 import { scanAntigravityAdapter } from "./antigravity.js";
 import { scanClaudeAdapter } from "./claude.js";
 import { scanCodexAdapter } from "./codex.js";
@@ -69,11 +70,25 @@ export async function collectHarnessData(
     agents: options.agents,
   });
 
+  const probeWarnings: string[] = [];
+  if (options.probeMcp) {
+    const allMcps = [
+      ...claude.mcpConfigs,
+      ...codex.mcpConfigs,
+      ...antigravity.mcpConfigs,
+    ];
+    const probeRes = await probeAllMcpConfigs(allMcps, {
+      timeoutMs: options.probeTimeoutMs ?? 5000,
+    });
+    probeWarnings.push(...probeRes.warnings);
+  }
+
   const warnings = [
     ...claude.warnings,
     ...codex.warnings,
     ...antigravity.warnings,
     ...skillScan.warnings,
+    ...probeWarnings,
   ];
 
   return {

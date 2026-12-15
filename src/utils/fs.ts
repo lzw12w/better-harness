@@ -1,5 +1,54 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { McpTransport } from "../types.js";
+
+export function extractMcpTransport(entry: unknown): McpTransport | undefined {
+  if (!entry || typeof entry !== "object") return undefined;
+  const obj = entry as Record<string, unknown>;
+  if (typeof obj.command === "string" && obj.command.trim()) {
+    const args = Array.isArray(obj.args)
+      ? obj.args.map((a) => String(a))
+      : undefined;
+    const rawEnv = obj.env;
+    const env =
+      rawEnv && typeof rawEnv === "object" && !Array.isArray(rawEnv)
+        ? Object.fromEntries(
+            Object.entries(rawEnv as Record<string, unknown>).map(([k, v]) => [
+              k,
+              String(v ?? ""),
+            ])
+          )
+        : undefined;
+    return {
+      type: "stdio",
+      command: obj.command.trim(),
+      args,
+      env,
+    };
+  }
+  const url =
+    (typeof obj.url === "string" && obj.url.trim()) ||
+    (typeof obj.serverUrl === "string" && obj.serverUrl.trim()) ||
+    undefined;
+  if (url) {
+    const rawHeaders = obj.headers ?? obj.http_headers;
+    const headers =
+      rawHeaders && typeof rawHeaders === "object" && !Array.isArray(rawHeaders)
+        ? Object.fromEntries(
+            Object.entries(rawHeaders as Record<string, unknown>).map(([k, v]) => [
+              k,
+              String(v ?? ""),
+            ])
+          )
+        : undefined;
+    return {
+      type: "http",
+      url,
+      headers,
+    };
+  }
+  return undefined;
+}
 
 export function safeReadText(filePath: string): string | null {
   try {
