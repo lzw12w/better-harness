@@ -13,11 +13,14 @@ import type {
 import {
   extractCommandPrefix,
   extractMcpTransport,
+  isWithinPath,
+  measureToolOutputChars,
   normalizeTimestamp,
   parseJsonl,
   safeReadText,
   walkFiles,
 } from "../utils/fs.js";
+import { isInjectedPrompt } from "../utils/prompts.js";
 import { openReadOnlySqlite } from "../utils/sqlite.js";
 import { addUsage, emptyUsage, estimateBytesTokens, estimateTokens } from "../utils/tokens.js";
 import { parseToml } from "../utils/toml.js";
@@ -77,25 +80,53 @@ function extractSkillMentionsFromText(text: string, out: Set<string>): void {
   }
 }
 
-function isCodexSystemInjectedPrompt(text: string): boolean {
-  const t = text.trim();
-  if (!t) return true;
-  if (
-    t.startsWith("# AGENTS.md instructions") ||
-    t.startsWith("<environment_context>") ||
-    t.startsWith("<permissions instructions>") ||
-    t.startsWith("<collaboration_mode>") ||
-    t.startsWith("The following is the Codex agent history added") ||
-    t.startsWith("<task-notification>") ||
-    t.startsWith("This session is being continued from a previous conversation") ||
-    t.startsWith(">>> TRANSCRIPT DELTA START") ||
-    t.startsWith("<send_user_message_question_reply>") ||
-    t.startsWith("# Files mentioned by the user:")
-  ) {
-    return true;
+function parseCodexMcpCall(
+  name: string,
+  namespace: unknown
+): { mcpServer?: string; mcpTool?: string } {
+  if (typeof namespace === "string" && namespace.startsWith("mcp__")) {
+    const server = namespace.slice(5).replace(/__$/, "");
+    if (server) return { mcpServer: server, mcpTool: name };
   }
-  return false;
+  if (name.startsWith("mcp__")) {
+    const rest = name.slice(5);
+    const sep = rest.indexOf("__");
+    if (sep > 0) return { mcpServer: rest.slice(0, sep), mcpTool: rest.slice(sep + 2) };
+  }
+  return {};
 }
+
+/** User-role text of a Codex message; reviewer/replay messages split across parts are dropped whole. */
+/** `threads.source` is either a plain label ("vscode", "exec") or a JSON object such as {"subagent":{...}}. */
+function parseThreadSource(raw: unknown): unknown {
+  if (typeof raw !== "string" || !raw.startsWith("{")) return raw;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** Sub-agent threads and `codex exec` runs receive prompts written by another agent or a script. */
+export function isNonInteractiveSource(source: unknown): boolean {
+  if (source === "exec") return true;
+  return typeof source === "object" && source !== null && "subagent" in source;
+}
+
+function joinUserTextParts(contentArr: Array<Record<string, unknown>>): string {
+  const parts = contentArr
+    .map((c) => (typeof c.text === "string" ? c.text : ""))
+    .filter(Boolean);
+  if (parts.length === 0 || isInjectedPrompt(parts.join("\n"))) return "";
+  return parts
+    .filter((t) => !isInjectedPrompt(t))
+    .join("\n")
+    .trim();
+}
+
+// Used when Codex only recorded an aggregate token count for a thread (state_5.sqlite).
+const FALLBACK_CACHE_READ_SHARE = 0.9;
+const FALLBACK_OUTPUT_SHARE = 0.02;
 
 export async function scanCodexAdapter(options: {
   homeDir: string;
@@ -205,6 +236,7 @@ export async function scanCodexAdapter(options: {
     let updatedAt = 0;
     let currentModel: string | undefined;
     let currentEffort: string | undefined;
+    let nonInteractive = false;
     let compactionCount = 0;
     let lastTotalTokensSeen = -1;
     let sawTokenUsageRecord = false;
@@ -230,6 +262,7 @@ export async function scanCodexAdapter(options: {
         const metaId = (payload.id as string) || (payload.session_id as string);
         if (metaId) sessionId = metaId;
         if (typeof payload.cwd === "string") projectPath = payload.cwd;
+        nonInteractive = isNonInteractiveSource(payload.source);
       } else if (line.type === "turn_context") {
         if (typeof payload.model === "string") {
           currentModel = payload.model;
@@ -299,8 +332,11 @@ export async function scanCodexAdapter(options: {
             extractSkillMentionsFromText(cmdStr, triggeredSkills);
           }
 
+          const { mcpServer, mcpTool } = parseCodexMcpCall(name, payload.namespace);
           const rec: ToolCallRecord = {
-            name,
+            name: mcpServer && mcpTool ? `mcp__${mcpServer}__${mcpTool}` : name,
+            mcpServer,
+            mcpTool,
             outputChars: 0,
             isError: false,
             commandPrefix,
@@ -313,11 +349,11 @@ export async function scanCodexAdapter(options: {
         ) {
           const rec = toolCallByCallId.get(String(payload.call_id));
           if (rec) {
+            rec.outputChars += measureToolOutputChars(payload.output);
             const outStr =
               typeof payload.output === "string"
                 ? payload.output
                 : JSON.stringify(payload.output ?? "");
-            rec.outputChars += outStr.length;
             if (outStr.includes('"exit_code":1') || outStr.startsWith("Exit code: 1")) {
               rec.isError = true;
             }
@@ -326,10 +362,7 @@ export async function scanCodexAdapter(options: {
           const contentArr = Array.isArray(payload.content)
             ? (payload.content as Array<Record<string, unknown>>)
             : [];
-          const textParts = contentArr
-            .map((c) => (typeof c.text === "string" ? c.text : ""))
-            .filter((t) => t && !isCodexSystemInjectedPrompt(t));
-          const combined = textParts.join("\n").trim();
+          const combined = joinUserTextParts(contentArr);
           if (combined) {
             userPrompts.push({
               timestamp: ts,
@@ -346,7 +379,7 @@ export async function scanCodexAdapter(options: {
 
     const finalUpdatedAt = updatedAt || mtimeMs;
     if (finalUpdatedAt < sinceMs) continue;
-    if (projectFilter && projectPath && !projectPath.startsWith(projectFilter)) continue;
+    if (projectFilter && projectPath && !isWithinPath(projectPath, projectFilter)) continue;
 
     const primaryModel = [...modelCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? currentModel;
     const effort = [...effortCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? currentEffort;
@@ -369,6 +402,7 @@ export async function scanCodexAdapter(options: {
       triggeredSkills: [...triggeredSkills],
       source: "jsonl",
       hasCacheTelemetry: turns.length > 0,
+      ...(nonInteractive ? { nonInteractive } : {}),
     });
   }
 
@@ -388,13 +422,17 @@ export async function scanCodexAdapter(options: {
       tokensUsed: number;
       createdAtMs: number;
       updatedAtMs: number;
+      nonInteractive: boolean;
     }
   >();
 
   if (stateDb) {
     try {
+      const tables = new Set(
+        stateDb.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => String(r.name))
+      );
       // Dynamic tool schema bytes per namespace (averaged per thread so we don't sum across threads)
-      const dynRows = stateDb
+      const dynRows = !tables.has("thread_dynamic_tools") ? [] : stateDb
         .prepare(
           `SELECT ns, ROUND(AVG(cnt)) as cnt, ROUND(AVG(bytes)) as bytes
            FROM (
@@ -408,10 +446,12 @@ export async function scanCodexAdapter(options: {
         .all();
       for (const row of dynRows) {
         const ns = String(row.ns ?? "dynamic");
+        // Tools without a namespace are Codex built-ins, not an MCP server that calls can be attributed to.
+        if (ns === "dynamic") continue;
         const bytes = Number(row.bytes ?? 0);
         const cnt = Number(row.cnt ?? 0);
         mcpConfigs.push({
-          name: ns === "codex_app" ? "codex_app_tools" : ns,
+          name: ns,
           agent: "codex",
           scope: "dynamic",
           toolCount: cnt,
@@ -422,10 +462,14 @@ export async function scanCodexAdapter(options: {
         });
       }
 
+      const threadColumns = new Set(
+        stateDb.prepare("PRAGMA table_info(threads)").all().map((r) => String(r.name))
+      );
+      const sourceColumn = threadColumns.has("source") ? "source" : "NULL AS source";
       const threads = stateDb
         .prepare(
           `SELECT id, cwd, title, first_user_message, model, reasoning_effort,
-                  tokens_used, created_at, updated_at, created_at_ms, updated_at_ms
+                  tokens_used, created_at, updated_at, created_at_ms, updated_at_ms, ${sourceColumn}
            FROM threads
            WHERE COALESCE(updated_at_ms, updated_at * 1000) >= ?`
         )
@@ -434,7 +478,7 @@ export async function scanCodexAdapter(options: {
       for (const t of threads) {
         const id = String(t.id);
         const cwd = typeof t.cwd === "string" ? t.cwd : undefined;
-        if (projectFilter && cwd && !cwd.startsWith(projectFilter)) continue;
+        if (projectFilter && cwd && !isWithinPath(cwd, projectFilter)) continue;
 
         const createdAtMs = normalizeTimestamp(t.created_at_ms ?? t.created_at);
         const updatedAtMs = normalizeTimestamp(t.updated_at_ms ?? t.updated_at);
@@ -450,6 +494,7 @@ export async function scanCodexAdapter(options: {
           tokensUsed: Number(t.tokens_used ?? 0),
           createdAtMs,
           updatedAtMs,
+          nonInteractive: isNonInteractiveSource(parseThreadSource(t.source)),
         });
       }
     } catch (err) {
@@ -533,7 +578,7 @@ export async function scanCodexAdapter(options: {
             } else if (itemType === "mcpToolCall") {
               const server = typeof itemObj.server === "string" ? itemObj.server : "unknown";
               const tool = typeof itemObj.tool === "string" ? itemObj.tool : "unknown";
-              const outLen = itemObj.result ? JSON.stringify(itemObj.result).length : 0;
+              const outLen = measureToolOutputChars(itemObj.result);
               bucket.toolCalls.push({
                 name: `mcp__${server}__${tool}`,
                 mcpServer: server,
@@ -558,11 +603,7 @@ export async function scanCodexAdapter(options: {
               const contentArr = Array.isArray(itemObj.content)
                 ? (itemObj.content as Array<Record<string, unknown>>)
                 : [];
-              const text = contentArr
-                .map((c) => (typeof c.text === "string" ? c.text : ""))
-                .filter((t) => t && !isCodexSystemInjectedPrompt(t))
-                .join("\n")
-                .trim();
+              const text = joinUserTextParts(contentArr);
               if (text) {
                 bucket.userPrompts.push({
                   timestamp: normalizeTimestamp(r.created_at_ms),
@@ -577,12 +618,35 @@ export async function scanCodexAdapter(options: {
           }
         }
 
+        // Codex state only stores an aggregate tokens_used per thread. Pricing that total as fresh
+        // input overstates cost by an order of magnitude, so split it using the cache/output mix
+        // measured on sessions that do have per-turn telemetry.
+        let telemetryInput = 0;
+        let telemetryCacheRead = 0;
+        let telemetryOutput = 0;
+        let telemetryTotal = 0;
+        let telemetrySessions = 0;
+        for (const s of sessionsById.values()) {
+          if (!s.hasCacheTelemetry || s.usage.totalTokens <= 0) continue;
+          telemetrySessions++;
+          telemetryInput += s.usage.inputTokens + s.usage.cacheReadTokens + s.usage.cacheWriteTokens;
+          telemetryCacheRead += s.usage.cacheReadTokens;
+          telemetryOutput += s.usage.outputTokens;
+          telemetryTotal += s.usage.totalTokens;
+        }
+        const cacheReadShare =
+          telemetryInput > 0 ? telemetryCacheRead / telemetryInput : FALLBACK_CACHE_READ_SHARE;
+        const outputShare =
+          telemetryTotal > 0 ? telemetryOutput / telemetryTotal : FALLBACK_OUTPUT_SHARE;
+        let estimatedUsageSessions = 0;
+
         // Merge SQLite data into sessionsById without double-counting
         for (const [tid, meta] of sqliteThreadMeta.entries()) {
           const hist = itemsByThread.get(tid);
           const existing = sessionsById.get(tid);
           if (existing) {
             existing.source = "merged";
+            if (meta.nonInteractive) existing.nonInteractive = true;
             if (!existing.projectPath && meta.cwd) existing.projectPath = meta.cwd;
             if (meta.title && existing.title === tid) existing.title = meta.title.slice(0, 80);
             if (!existing.primaryModel && meta.model) existing.primaryModel = meta.model;
@@ -604,14 +668,17 @@ export async function scanCodexAdapter(options: {
             const totalTokens = meta.tokensUsed;
             if (totalTokens === 0 && (!hist || hist.userPrompts.length === 0)) continue;
             const turnCount = hist?.turnCount || hist?.userPrompts.length || 1;
+            const outputTokens = Math.round(totalTokens * outputShare);
+            const cacheReadTokens = Math.round((totalTokens - outputTokens) * cacheReadShare);
             const usage: TokenUsage = {
-              inputTokens: totalTokens,
+              inputTokens: totalTokens - outputTokens - cacheReadTokens,
               cacheWriteTokens: 0,
-              cacheReadTokens: 0,
-              outputTokens: 0,
+              cacheReadTokens,
+              outputTokens,
               reasoningTokens: 0,
               totalTokens,
             };
+            if (totalTokens > 0) estimatedUsageSessions++;
             sessionsById.set(tid, {
               id: tid,
               agent: "codex",
@@ -630,8 +697,19 @@ export async function scanCodexAdapter(options: {
               triggeredSkills: hist ? [...hist.triggeredSkills] : [],
               source: "sqlite",
               hasCacheTelemetry: false,
+              usageEstimated: totalTokens > 0,
+              ...(meta.nonInteractive ? { nonInteractive: true } : {}),
             });
           }
+        }
+        if (estimatedUsageSessions > 0) {
+          const basis =
+            telemetrySessions > 0
+              ? `the ${(cacheReadShare * 100).toFixed(1)}% cache-read / ${(outputShare * 100).toFixed(1)}% output mix measured on ${telemetrySessions} session(s) with full telemetry`
+              : `an assumed ${FALLBACK_CACHE_READ_SHARE * 100}% cache-read / ${FALLBACK_OUTPUT_SHARE * 100}% output mix`;
+          warnings.push(
+            `Codex: ${estimatedUsageSessions} session(s) only have an aggregate token total in state_5.sqlite; their cost uses ${basis}.`
+          );
         }
       } catch (err) {
         warnings.push(

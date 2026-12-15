@@ -16,6 +16,8 @@ export interface CollectedHarnessData {
   sinceMs: number;
   adapters: Record<AgentId, AdapterResult>;
   skills: InstalledSkill[];
+  /** Skill directory symlinks whose target no longer exists. */
+  brokenSkillLinks?: string[];
   warnings: string[];
 }
 
@@ -96,6 +98,7 @@ export async function collectHarnessData(
     sinceMs,
     adapters: { claude, codex, antigravity },
     skills: skillScan.skills,
+    brokenSkillLinks: skillScan.brokenLinks,
     warnings,
   };
 }

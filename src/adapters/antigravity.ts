@@ -13,6 +13,7 @@ import type {
 import {
   extractCommandPrefix,
   extractMcpTransport,
+  isWithinPath,
   normalizeTimestamp,
   parseJsonl,
   safeReadJson,
@@ -315,7 +316,7 @@ export function scanAntigravityAdapter(options: {
       const finalUpdatedAt = updatedAt || mtimeMs;
       if (finalUpdatedAt < sinceMs) continue;
       const projectPath = inferProjectPath(touchedPaths);
-      if (projectFilter && projectPath && !projectPath.startsWith(projectFilter)) continue;
+      if (projectFilter && projectPath && !isWithinPath(projectPath, projectFilter)) continue;
 
       if (turns.length === 0 && userPrompts.length === 0) continue;
 

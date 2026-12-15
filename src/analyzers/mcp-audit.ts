@@ -8,6 +8,23 @@ import type {
 } from "../types.js";
 import { estimateBytesTokens } from "../utils/tokens.js";
 
+/**
+ * Codex plugins may or may not ship an MCP server, and their tool schemas are not on disk,
+ * so a per-turn cost cannot be measured for them.
+ */
+export function isSchemaUnknownPlugin(config: McpServerConfig): boolean {
+  return (
+    config.scope === "plugin" &&
+    !config.schemaTokensEstimate &&
+    !config.toolCount &&
+    config.probeStatus !== "probed"
+  );
+}
+
+export function fallbackSchemaTokens(config: McpServerConfig): number {
+  return config.toolCount ? config.toolCount * 350 : 2000;
+}
+
 export function analyzeMcpAudit(data: CollectedHarnessData): McpAuditReport {
   const turnsByAgent: Record<AgentId, number> = {
     claude: data.adapters.claude.sessions.reduce((a, s) => a + s.turnCount, 0),
@@ -84,6 +101,7 @@ export function analyzeMcpAudit(data: CollectedHarnessData): McpAuditReport {
   let zombieCount = 0;
   let lowRoiCount = 0;
   let noisyCount = 0;
+  let idleCount = 0;
 
   for (const { config, callCount, errorCount, totalResponseChars, tools } of serverMap.values()) {
     const probeStatus =
@@ -92,10 +110,11 @@ export function analyzeMcpAudit(data: CollectedHarnessData): McpAuditReport {
     let schemaTokensEstimate = config.schemaTokensEstimate ?? 0;
     const schemaEstimated =
       probeStatus !== "probed" && probeStatus !== "disk-cache";
-    const toolCount = config.toolCount ?? Math.max(tools.size, 1);
+    const toolCount = config.toolCount ?? tools.size;
+    const schemaUnknown = isSchemaUnknownPlugin(config);
 
-    if (schemaTokensEstimate <= 0) {
-      schemaTokensEstimate = config.toolCount ? config.toolCount * 350 : 2000;
+    if (schemaTokensEstimate <= 0 && !schemaUnknown) {
+      schemaTokensEstimate = fallbackSchemaTokens(config);
     }
 
     const turnsExposed = turnsByAgent[config.agent] ?? 0;
@@ -107,7 +126,10 @@ export function analyzeMcpAudit(data: CollectedHarnessData): McpAuditReport {
     let grade: McpGrade = "healthy";
     let estimatedWasteTokens = 0;
 
-    if (callCount === 0) {
+    if (schemaUnknown && callCount === 0) {
+      grade = "idle";
+      idleCount++;
+    } else if (callCount === 0) {
       grade = "zombie";
       zombieCount++;
       estimatedWasteTokens = estimatedSchemaTaxTokens;
@@ -161,7 +183,7 @@ export function analyzeMcpAudit(data: CollectedHarnessData): McpAuditReport {
 
   servers.sort((a, b) => {
     const rank = (g: McpGrade) =>
-      g === "zombie" ? 0 : g === "low-roi" ? 1 : g === "noisy" ? 2 : 3;
+      g === "zombie" ? 0 : g === "low-roi" ? 1 : g === "noisy" ? 2 : g === "idle" ? 3 : 4;
     const rDiff = rank(a.grade) - rank(b.grade);
     if (rDiff !== 0) return rDiff;
     return b.estimatedWasteTokens - a.estimatedWasteTokens;
@@ -175,5 +197,6 @@ export function analyzeMcpAudit(data: CollectedHarnessData): McpAuditReport {
     zombieCount,
     lowRoiCount,
     noisyCount,
+    idleCount,
   };
 }

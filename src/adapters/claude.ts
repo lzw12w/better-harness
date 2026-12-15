@@ -13,12 +13,15 @@ import type {
 import {
   extractCommandPrefix,
   extractMcpTransport,
+  isWithinPath,
+  measureToolOutputChars,
   normalizeTimestamp,
   parseJsonl,
   safeReadJson,
   safeReadText,
   walkFiles,
 } from "../utils/fs.js";
+import { extractSlashCommandNames, isInjectedPrompt, stripPromptWrappers } from "../utils/prompts.js";
 import { addUsage, emptyUsage, estimateTokens } from "../utils/tokens.js";
 
 interface ClaudeRawUsage {
@@ -44,6 +47,12 @@ interface ClaudeContentBlock {
 
 interface ClaudeJsonlEntry {
   type?: string;
+  subtype?: string;
+  isCompactSummary?: boolean;
+  /** Sub-agent (Task tool) traffic; prompts are written by the parent agent. */
+  isSidechain?: boolean;
+  /** Harness-injected content such as an expanded skill body. */
+  isMeta?: boolean;
   uuid?: string;
   sessionId?: string;
   timestamp?: unknown;
@@ -94,26 +103,6 @@ function parseMcpToolName(name: string): { mcpServer?: string; mcpTool?: string 
     mcpServer: rest.slice(0, sep),
     mcpTool: rest.slice(sep + 2),
   };
-}
-
-function isInternalWrapperPrompt(text: string): boolean {
-  const t = text.trim();
-  if (!t) return true;
-  if (
-    t.startsWith("<command-name>") ||
-    t.startsWith("<local-command-stdout>") ||
-    t.startsWith("<local-command-caveat>") ||
-    t.startsWith("<system-reminder>") ||
-    t.startsWith("<task-notification>") ||
-    t.startsWith("[Image: original ") ||
-    t.startsWith("This session is being continued from a previous conversation") ||
-    t.startsWith("Base directory for this skill:") ||
-    t.startsWith("The following is the Codex agent history added") ||
-    t.startsWith("[Request interrupted by user")
-  ) {
-    return true;
-  }
-  return false;
 }
 
 export function scanClaudeAdapter(options: {
@@ -186,7 +175,7 @@ export function scanClaudeAdapter(options: {
     const projects = claudeJson.projects as Record<string, Record<string, unknown>> | undefined;
     if (projects && typeof projects === "object") {
       for (const [projPath, projObj] of Object.entries(projects)) {
-        if (projectFilter && !projPath.startsWith(projectFilter)) continue;
+        if (projectFilter && !isWithinPath(projPath, projectFilter)) continue;
         const projMcps = projObj?.mcpServers as Record<string, unknown> | undefined;
         if (projMcps && typeof projMcps === "object") {
           for (const [name, entry] of Object.entries(projMcps)) {
@@ -261,6 +250,8 @@ export function scanClaudeAdapter(options: {
   const projectsDir = path.join(dataDir, "projects");
   const jsonlFiles = walkFiles(projectsDir, (f) => f.endsWith(".jsonl"), 4);
   const sessions: SessionRecord[] = [];
+  // Sub-agent logs (<session>/subagents/agent-*.jsonl) reuse the parent's sessionId; they are folded into the parent below.
+  const subagentSessions: SessionRecord[] = [];
   const discoveredDynamicMcps = new Set<string>();
 
   for (const filePath of jsonlFiles) {
@@ -310,7 +301,7 @@ export function scanClaudeAdapter(options: {
         if (ts > updatedAt) updatedAt = ts;
       }
 
-      if (entry.type === "system" && JSON.stringify(entry).includes("compact")) {
+      if (entry.type === "system" && entry.subtype === "compact_boundary") {
         compactionCount++;
       }
 
@@ -318,7 +309,10 @@ export function scanClaudeAdapter(options: {
         const msgId = entry.message.id || entry.uuid || `line-${assistantMessages.size}`;
         const model = entry.message.model;
         const effort = entry.effort;
-        if (model) modelCounts.set(model, (modelCounts.get(model) ?? 0) + 1);
+        // Claude Code writes "<synthetic>" for locally generated placeholder replies.
+        if (model && model !== "<synthetic>") {
+          modelCounts.set(model, (modelCounts.get(model) ?? 0) + 1);
+        }
         if (effort) effortCounts.set(effort, (effortCounts.get(effort) ?? 0) + 1);
 
         const usage = normalizeClaudeUsage(entry.message.usage);
@@ -330,7 +324,7 @@ export function scanClaudeAdapter(options: {
         ) {
           assistantMessages.set(msgId, {
             timestamp: ts || prev?.timestamp || 0,
-            model: model || prev?.model,
+            model: (model !== "<synthetic>" ? model : undefined) || prev?.model,
             effort: effort || prev?.effort,
             usage,
           });
@@ -387,14 +381,17 @@ export function scanClaudeAdapter(options: {
         }
       }
 
-      if (entry.type === "user" && entry.message) {
+      if (entry.type === "user" && entry.message && !entry.isCompactSummary) {
         const content = entry.message.content;
+        const typedByUser = !entry.isSidechain && !entry.isMeta;
         if (typeof content === "string") {
-          if (!isInternalWrapperPrompt(content)) {
+          for (const cmd of extractSlashCommandNames(content)) triggeredSkills.add(cmd);
+          const text = stripPromptWrappers(content);
+          if (typedByUser && !isInjectedPrompt(text)) {
             userPrompts.push({
               timestamp: ts,
-              text: content.trim(),
-              charCount: content.trim().length,
+              text,
+              charCount: text.length,
               sessionId,
               agent: "claude",
             });
@@ -406,19 +403,17 @@ export function scanClaudeAdapter(options: {
             if (block.type === "tool_result" && block.tool_use_id) {
               const rec = toolUseById.get(block.tool_use_id);
               if (rec) {
-                const outLen =
-                  typeof block.content === "string"
-                    ? block.content.length
-                    : JSON.stringify(block.content ?? "").length;
-                rec.outputChars += outLen;
+                rec.outputChars += measureToolOutputChars(block.content);
                 if (block.is_error) rec.isError = true;
               }
             } else if (block.type === "text" && typeof block.text === "string") {
-              if (!isInternalWrapperPrompt(block.text)) {
+              for (const cmd of extractSlashCommandNames(block.text)) triggeredSkills.add(cmd);
+              const text = stripPromptWrappers(block.text);
+              if (typedByUser && !isInjectedPrompt(text)) {
                 userPrompts.push({
                   timestamp: ts,
-                  text: block.text.trim(),
-                  charCount: block.text.trim().length,
+                  text,
+                  charCount: text.length,
                   sessionId,
                   agent: "claude",
                 });
@@ -435,7 +430,7 @@ export function scanClaudeAdapter(options: {
 
     const finalUpdatedAt = updatedAt || mtimeMs;
     if (finalUpdatedAt < sinceMs) continue;
-    if (projectFilter && projectPath && !projectPath.startsWith(projectFilter)) continue;
+    if (projectFilter && projectPath && !isWithinPath(projectPath, projectFilter)) continue;
 
     if (assistantMessages.size === 0 && userPrompts.length === 0) continue;
 
@@ -459,7 +454,8 @@ export function scanClaudeAdapter(options: {
     const primaryModel = [...modelCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
     const effort = [...effortCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 
-    sessions.push({
+    const target = filePath.includes(`${path.sep}subagents${path.sep}`) ? subagentSessions : sessions;
+    target.push({
       id: sessionId,
       agent: "claude",
       projectPath,
@@ -479,6 +475,8 @@ export function scanClaudeAdapter(options: {
       hasCacheTelemetry: true,
     });
   }
+
+  foldSubagentSessions(sessions, subagentSessions);
 
   for (const serverName of discoveredDynamicMcps) {
     if (!mcpConfigs.some((m) => m.name === serverName)) {
@@ -500,4 +498,28 @@ export function scanClaudeAdapter(options: {
     extraSkillUsage,
     warnings,
   };
+}
+
+/** Merges sub-agent logs into the session that spawned them so spend is counted once per conversation. */
+function foldSubagentSessions(sessions: SessionRecord[], subagents: SessionRecord[]): void {
+  const byId = new Map(sessions.map((s) => [s.id, s]));
+  for (const sub of subagents) {
+    const parent = byId.get(sub.id);
+    if (!parent) {
+      sessions.push(sub);
+      byId.set(sub.id, sub);
+      continue;
+    }
+    addUsage(parent.usage, sub.usage);
+    parent.turns.push(...sub.turns);
+    parent.turnCount += sub.turns.length;
+    parent.compactionCount += sub.compactionCount;
+    parent.toolCalls.push(...sub.toolCalls);
+    parent.userPrompts.push(...sub.userPrompts);
+    parent.triggeredSkills = [...new Set([...parent.triggeredSkills, ...sub.triggeredSkills])];
+    parent.startedAt = Math.min(parent.startedAt, sub.startedAt);
+    parent.updatedAt = Math.max(parent.updatedAt, sub.updatedAt);
+    parent.primaryModel ??= sub.primaryModel;
+    parent.effort ??= sub.effort;
+  }
 }

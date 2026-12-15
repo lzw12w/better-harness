@@ -55,6 +55,10 @@ export interface SessionRecord {
   triggeredSkills: string[];
   source: "jsonl" | "sqlite" | "merged";
   hasCacheTelemetry: boolean;
+  /** Token split (fresh/cached/output) was estimated from an aggregate total. */
+  usageEstimated?: boolean;
+  /** Spawned by another agent or a script (sub-agent, `codex exec`); its prompts were not typed by the user. */
+  nonInteractive?: boolean;
 }
 
 export type McpTransport =
@@ -212,9 +216,13 @@ export interface TokenAttributionReport {
   expensiveSessions: ExpensiveSessionEntry[];
   compactedSessionsCount: number;
   longSessionsCount: number;
+  /** Sessions whose token split was estimated from an aggregate total (see SessionRecord.usageEstimated). */
+  estimatedUsageSessions?: number;
+  estimatedUsageCostUsd?: number;
 }
 
-export type McpGrade = "zombie" | "low-roi" | "noisy" | "healthy";
+/** "idle": no calls in window, but schema size is unknown so no waste is estimated. */
+export type McpGrade = "zombie" | "low-roi" | "noisy" | "idle" | "healthy";
 
 export interface McpServerAuditEntry {
   name: string;
@@ -247,6 +255,7 @@ export interface McpAuditReport {
   zombieCount: number;
   lowRoiCount: number;
   noisyCount: number;
+  idleCount?: number;
 }
 
 export type SkillStatus = "active" | "low-use" | "unused";
@@ -285,6 +294,7 @@ export interface SkillAuditReport {
   duplicateGroups: DuplicateSkillGroup[];
   unusedCatalogTaxPerTurn: number;
   estimatedUnusedCatalogTokens: number;
+  brokenSymlinks?: string[];
   skills: SkillAuditEntry[];
 }
 

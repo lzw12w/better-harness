@@ -1,4 +1,5 @@
 import type { CollectedHarnessData } from "../adapters/index.js";
+import { fallbackSchemaTokens, isSchemaUnknownPlugin } from "./mcp-audit.js";
 import type {
   AgentId,
   DailyBreakdown,
@@ -46,10 +47,8 @@ function estimateMcpTokensForAgent(configs: McpServerConfig[]): number {
   for (const c of configs) {
     if (c.schemaTokensEstimate && c.schemaTokensEstimate > 0) {
       sum += c.schemaTokensEstimate;
-    } else if (c.toolCount && c.toolCount > 0) {
-      sum += c.toolCount * 350;
-    } else {
-      sum += 2000;
+    } else if (!isSchemaUnknownPlugin(c)) {
+      sum += fallbackSchemaTokens(c);
     }
   }
   return sum;
@@ -107,6 +106,8 @@ export function analyzeTokenAttribution(
 
   let compactedSessionsCount = 0;
   let longSessionsCount = 0;
+  let estimatedUsageSessions = 0;
+  let estimatedUsageCostUsd = 0;
   const expensiveSessions: ExpensiveSessionEntry[] = [];
 
   for (const s of allSessions) {
@@ -120,6 +121,10 @@ export function analyzeTokenAttribution(
     addUsage(ab.usage, s.usage);
     ab.estimatedCostUsd += costUsd;
 
+    if (s.usageEstimated) {
+      estimatedUsageSessions++;
+      estimatedUsageCostUsd += costUsd;
+    }
     if (s.compactionCount > 0) compactedSessionsCount++;
     if (s.turnCount >= 30) longSessionsCount++;
 
@@ -337,5 +342,7 @@ export function analyzeTokenAttribution(
       .slice(0, 10),
     compactedSessionsCount,
     longSessionsCount,
+    estimatedUsageSessions,
+    estimatedUsageCostUsd,
   };
 }

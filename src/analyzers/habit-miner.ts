@@ -7,6 +7,7 @@ import type {
   SessionRecord,
   UserPromptRecord,
 } from "../types.js";
+import { isInjectedPrompt } from "../utils/prompts.js";
 import { redactSensitiveText } from "../utils/redaction.js";
 
 const STOP_CONFIRMATIONS = new Set([
@@ -137,6 +138,26 @@ function jaccard(a: Set<string>, b: Set<string>): number {
   return inter / (a.size + b.size - inter);
 }
 
+/**
+ * Names a cluster after English words that recur across its prompts, so one prompt's
+ * incidental words (file names, device models) do not end up in the skill name.
+ */
+function nameFromSharedWords(tokenSets: Array<Set<string>>, fallback: string): string {
+  const counts = new Map<string, number>();
+  for (const set of tokenSets) {
+    for (const t of set) {
+      if (/^[a-z]{3,}$/.test(t)) counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+  }
+  const minShare = Math.max(2, Math.ceil(tokenSets.length / 2));
+  const words = [...counts.entries()]
+    .filter(([, n]) => n >= minShare)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([w]) => w);
+  return words.length > 0 ? slugify(words.join(" "), fallback) : fallback;
+}
+
 function slugify(text: string, fallback: string): string {
   const ascii = text
     .toLowerCase()
@@ -196,6 +217,7 @@ export function analyzeHabits(
 
   for (const s of allSessions) {
     sessionMap.set(`${s.agent}::${s.id}`, s);
+    if (s.nonInteractive) continue;
     for (const p of s.userPrompts) {
       allPrompts.push(p);
     }
@@ -212,20 +234,7 @@ export function analyzeHabits(
   for (const p of allPrompts) {
     const trimmed = p.text.trim();
     if (trimmed.startsWith("/") && trimmed.split(/\s+/).length === 1) continue;
-    if (
-      trimmed.startsWith("The following is the Codex agent history") ||
-      trimmed.startsWith("<task-notification>") ||
-      trimmed.startsWith("[Image: original ") ||
-      trimmed.startsWith("This session is being continued from a previous conversation") ||
-      trimmed.startsWith("Base directory for this skill:") ||
-      trimmed.startsWith("<local-command-") ||
-      trimmed.startsWith(">>> TRANSCRIPT DELTA START") ||
-      trimmed.startsWith("[Request interrupted by user") ||
-      trimmed.startsWith("<send_user_message_question_reply>") ||
-      trimmed.startsWith("# Files mentioned by the user:")
-    ) {
-      continue;
-    }
+    if (isInjectedPrompt(trimmed)) continue;
     const compact = trimmed.replace(/\s+/g, "");
     if (compact.length < 10) continue;
     if (STOP_CONFIRMATIONS.has(trimmed.toLowerCase())) continue;
@@ -319,8 +328,8 @@ export function analyzeHabits(
     }
 
     const label = uniqueSamples[0]?.slice(0, 50) || `Workflow ${i + 1}`;
-    const suggestedSkillName = slugify(
-      c.items[0].cleaned,
+    const suggestedSkillName = nameFromSharedWords(
+      c.items.map((it) => it.tokens),
       `workflow-habit-${promptClusters.length + 1}`
     );
 

@@ -14,7 +14,7 @@ Use this skill when the user wants to understand where tokens went, clean up unu
    - Omit `--probe-mcp` if the user wants pure offline log scanning without spawning local MCP servers.
 2. **Synthesize findings with semantic judgment**:
    - **Token Attribution & Tool Bloat**: Pinpoint static context tax (`AGENTS.md`/`CLAUDE.md`, skill catalogs, MCP schemas), noisiest tools, and context-snowballing sessions.
-   - **MCP ROI**: Flag `zombie` (0 calls), `low-roi`, and `noisy` servers using probed/cached schema token weights.
+   - **MCP ROI**: Flag `zombie` (0 calls), `low-roi`, and `noisy` servers using probed/cached schema token weights. `idle` marks Codex plugins with no calls whose schema size is unknown; suggest disabling unused ones but do not quote a token cost for them.
    - **Skill Lifecycle**: Distinguish unused vs seasonal skills (`lifetimeTriggers`), flag bloated descriptions (`>120` tokens), broken symlinks, and duplicate copies.
    - **Habit -> Skill Mining**: Filter genuine workflows in `habitMining` and refine `draftSkillMd` with crisp triggers (`<80` tokens).
    - **Model Offloading**: Identify simple flagship/`high`/`xhigh` sessions (`read-only-qa`, `quick-ops`, `summary-docs`, `small-single-edit`) to delegate to lighter models.

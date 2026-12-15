@@ -1,6 +1,12 @@
-import type { AgentId, FullAuditReport } from "../types.js";
+import type { AgentId, FullAuditReport, Recommendation } from "../types.js";
 import { formatPercent, formatTokens, formatUsd } from "../utils/tokens.js";
 import type { ReportSection } from "./markdown.js";
+import {
+  buildDataNotes,
+  groupUnusedSkills,
+  groupWarnings,
+  monthlyUsdSavings,
+} from "./shared.js";
 
 function makeAnsi(useColor: boolean) {
   const wrap = (code: string, text: string) =>
@@ -30,6 +36,20 @@ function bar(ratio: number, width = 14): string {
   return "█".repeat(filled) + "░".repeat(width - filled);
 }
 
+function savingsLabel(r: Recommendation, windowDays: number): string {
+  const parts: string[] = [];
+  const usd = monthlyUsdSavings(r, windowDays);
+  if (usd >= 0.01) parts.push(`~${formatUsd(usd)}/mo`);
+  if (r.estimatedTokenSavings > 0) parts.push(`~${formatTokens(r.estimatedTokenSavings)} tokens`);
+  return parts.join(" · ");
+}
+
+function targetsLabel(paths: string[]): string {
+  if (paths.length === 0) return "";
+  const shown = paths.slice(0, 2).join(", ");
+  return paths.length > 2 ? `${shown} (+${paths.length - 2} more)` : shown;
+}
+
 export function formatTerminalReport(
   report: FullAuditReport,
   section: ReportSection = "audit",
@@ -38,22 +58,36 @@ export function formatTerminalReport(
   const c = makeAnsi(isTty);
   const lines: string[] = [];
   const showAll = section === "audit";
+  const heading = (n: number, title: string, why: string) => {
+    lines.push(c.cyan(c.bold(`${n}. ${title}`)));
+    lines.push(c.dim(`   ${why}`));
+  };
 
   lines.push("");
   lines.push(
     c.bold(
-      `BETTER HARNESS AUDIT (${report.windowDays}d)  |  ${report.summary.totalSessions} sessions · ${report.summary.totalTurns} turns · ${formatTokens(report.summary.totalTokens)} tokens (~${formatUsd(report.summary.estimatedCostUsd)})`
+      `BETTER HARNESS AUDIT (${report.windowDays}d)  |  ${report.summary.totalSessions} sessions · ${report.summary.totalTurns} turns · ${formatTokens(report.summary.totalTokens)} tokens (~${formatUsd(report.summary.estimatedCostUsd)} est.)`
     )
   );
   lines.push(
     c.dim(
-      `Cache Hit: ${formatPercent(report.summary.cacheHitRate)}  |  Est. Monthly Savings Opportunity: ${formatUsd(report.summary.estimatedMonthlySavingsUsd)}/mo`
+      `Cache Hit: ${formatPercent(report.summary.cacheHitRate)}  |  Est. Savings Opportunity: ${formatUsd(report.summary.estimatedMonthlySavingsUsd)}/mo`
     )
   );
   lines.push("");
 
+  if (showAll && report.recommendations.length > 0) {
+    lines.push(c.bold("START HERE"));
+    report.recommendations.slice(0, 3).forEach((r, i) => {
+      const sav = savingsLabel(r, report.windowDays);
+      lines.push(`  ${i + 1}. ${r.title}${sav ? c.green(`  (${sav})`) : ""}`);
+    });
+    lines.push(c.dim("  Full checklist with file targets: section 6 below."));
+    lines.push("");
+  }
+
   if (showAll || section === "tokens") {
-    lines.push(c.cyan(c.bold("1. TOKEN ATTRIBUTION")));
+    heading(1, "TOKEN ATTRIBUTION", "Where tokens and money go, and how much is fixed overhead sent on every turn.");
     const maxAgentTok = Math.max(
       1,
       ...(["claude", "codex", "antigravity"] as AgentId[]).map(
@@ -72,7 +106,7 @@ export function formatTerminalReport(
     }
 
     lines.push("");
-    lines.push(c.bold("  Static Context Tax (injected every turn):"));
+    lines.push(c.bold("  Static Context Tax (sent on every turn before your prompt):"));
     for (const st of report.tokenAttribution.staticContextTax) {
       if (st.totalStaticTokensPerTurn === 0 && st.turns === 0) continue;
       lines.push(
@@ -82,7 +116,7 @@ export function formatTerminalReport(
 
     if (report.tokenAttribution.toolBloat.length > 0) {
       lines.push("");
-      lines.push(c.bold("  Top Noisy Tools (output bloat):"));
+      lines.push(c.bold("  Top Noisy Tools (output fed back into context):"));
       for (const t of report.tokenAttribution.toolBloat.slice(0, 6)) {
         lines.push(
           `    ${padRight(t.toolName, 28)} ${padLeft(String(t.callCount), 5)} calls | err ${padLeft(formatPercent(t.errorRate), 5)} | out ${padLeft(formatTokens(t.estimatedOutputTokens), 7)} (avg ${formatTokens(t.avgOutputTokens)})`
@@ -95,7 +129,7 @@ export function formatTerminalReport(
       lines.push(c.bold("  Most Expensive Sessions:"));
       for (const s of report.tokenAttribution.expensiveSessions.slice(0, 5)) {
         lines.push(
-          `    ${padRight(s.agent, 11)} ${padRight(s.primaryModel ?? "-", 18)} ${padLeft(formatTokens(s.totalTokens), 8)} (${padLeft(formatUsd(s.estimatedCostUsd), 7)}) ${padLeft(String(s.turnCount), 3)}t  ${s.title.slice(0, 42)}`
+          `    ${padRight(s.agent, 11)} ${padRight(s.primaryModel ?? "-", 18)} ${padLeft(formatTokens(s.totalTokens), 8)} (${padLeft(formatUsd(s.estimatedCostUsd), 7)}) ${padLeft(String(s.turnCount), 3)}t  ${s.title.replace(/\s+/g, " ").slice(0, 42)}`
         );
       }
     }
@@ -103,14 +137,17 @@ export function formatTerminalReport(
   }
 
   if (showAll || section === "mcp") {
-    lines.push(c.cyan(c.bold("2. MCP ROI AUDIT")));
-    if (report.mcpAudit.servers.length === 0) {
+    heading(2, "MCP ROI AUDIT", "Each MCP server's tool schemas are injected every turn; servers you rarely call cost more than they return.");
+    const mcp = report.mcpAudit;
+    if (mcp.servers.length === 0) {
       lines.push("  (No configured or invoked MCP servers detected)");
     } else {
       lines.push(
-        `  Servers: ${report.mcpAudit.servers.length} | Zombie: ${report.mcpAudit.zombieCount} | Low-ROI: ${report.mcpAudit.lowRoiCount} | Noisy: ${report.mcpAudit.noisyCount}`
+        `  Servers: ${mcp.servers.length} | Zombie: ${mcp.zombieCount} | Low-ROI: ${mcp.lowRoiCount} | Noisy: ${mcp.noisyCount} | Idle plugins: ${mcp.idleCount ?? 0}`
       );
-      for (const m of report.mcpAudit.servers.slice(0, 12)) {
+      const flagged = mcp.servers.filter((m) => m.grade !== "healthy" && m.grade !== "idle");
+      const listed = section === "mcp" ? mcp.servers : flagged.slice(0, 10);
+      for (const m of listed) {
         const badge =
           m.grade === "zombie"
             ? c.red("[ZOMBIE ]")
@@ -118,19 +155,24 @@ export function formatTerminalReport(
               ? c.yellow("[LOW-ROI]")
               : m.grade === "noisy"
                 ? c.magenta("[NOISY  ]")
-                : c.green("[HEALTHY]");
+                : m.grade === "idle"
+                  ? c.dim("[IDLE   ]")
+                  : c.green("[HEALTHY]");
         const srcTag =
-          m.probeStatus === "probed"
-            ? c.green("probed")
-            : m.probeStatus === "disk-cache"
-              ? c.cyan("cache ")
-              : m.probeStatus === "timeout"
-                ? c.yellow("t/o   ")
-                : m.probeStatus === "failed"
-                  ? c.red("err   ")
-                  : c.dim("est   ");
+          m.grade === "idle"
+            ? c.dim("n/a   ")
+            : m.probeStatus === "probed"
+              ? c.green("probed")
+              : m.probeStatus === "disk-cache"
+                ? c.cyan("cache ")
+                : m.probeStatus === "timeout"
+                  ? c.yellow("t/o   ")
+                  : m.probeStatus === "failed"
+                    ? c.red("err   ")
+                    : c.dim("est   ");
+        const schema = m.grade === "idle" ? "     ?" : padLeft(formatTokens(m.schemaTokensEstimate), 6);
         lines.push(
-          `  ${badge} ${padRight(`${m.agent}:${m.name}`, 28)} tools=${padLeft(String(m.toolCount), 2)} | schema=${padLeft(formatTokens(m.schemaTokensEstimate), 6)}/t (${srcTag}) | calls=${padLeft(String(m.callCount), 4)} | avgResp=${padLeft(formatTokens(m.avgResponseTokens), 6)}`
+          `  ${badge} ${padRight(`${m.agent}:${m.name}`, 28)} tools=${padLeft(String(m.toolCount), 2)} | schema=${schema}/t (${srcTag}) | calls=${padLeft(String(m.callCount), 4)} | avgResp=${padLeft(formatTokens(m.avgResponseTokens), 6)}`
         );
         if (m.heaviestTools && m.heaviestTools.length > 0 && section === "mcp") {
           lines.push(
@@ -140,32 +182,39 @@ export function formatTerminalReport(
           );
         }
       }
+      const hidden = mcp.servers.length - listed.length;
+      if (hidden > 0) {
+        lines.push(c.dim(`  … ${hidden} healthy/idle server(s) not shown (run \`bh mcp\` for all)`));
+      }
     }
     lines.push("");
   }
 
   if (showAll || section === "skills") {
-    lines.push(c.cyan(c.bold("3. SKILL LIFECYCLE")));
+    heading(3, "SKILL LIFECYCLE", "Every installed skill's name + description sits in the catalog each turn, used or not.");
+    const sa = report.skillAudit;
     lines.push(
-      `  Installed: ${report.skillAudit.totalInstalled} | Active: ${report.skillAudit.activeCount} | Low-use: ${report.skillAudit.lowUseCount} | Unused: ${report.skillAudit.unusedCount} | Bloated (>120t): ${report.skillAudit.bloatedCount} | Dupes: ${report.skillAudit.duplicateGroups.length}`
+      `  Installed: ${sa.totalInstalled} | Active: ${sa.activeCount} | Low-use: ${sa.lowUseCount} | Unused: ${sa.unusedCount} | Bloated (>120t): ${sa.bloatedCount} | Dupes: ${sa.duplicateGroups.length} | Broken links: ${sa.brokenSymlinks?.length ?? 0}`
     );
     lines.push(
-      `  Unused Skill Catalog Tax: ~${report.skillAudit.unusedCatalogTaxPerTurn} tok/turn (${formatTokens(report.skillAudit.estimatedUnusedCatalogTokens)} across turns)`
+      `  Unused Skill Catalog Tax: ~${sa.unusedCatalogTaxPerTurn} tok/turn (${formatTokens(sa.estimatedUnusedCatalogTokens)} across turns)`
     );
-    const unused = report.skillAudit.skills.filter((s) => s.status === "unused");
+    const unused = groupUnusedSkills(sa.skills);
     if (unused.length > 0) {
       lines.push(c.bold("  Top Unused Skills:"));
       for (const s of unused.slice(0, 10)) {
         const life = s.lifetimeTriggers ? ` (lifetime: ${s.lifetimeTriggers})` : "";
+        const copies = s.copies > 1 ? c.yellow(` ×${s.copies} copies`) : "";
         lines.push(
-          `    - ${padRight(s.name, 26)} cat=${padLeft(String(s.catalogTokens), 3)}t body=${padLeft(formatTokens(s.bodyTokens), 5)}${life}`
+          `    - ${padRight(s.name, 26)} cat=${padLeft(String(s.catalogTokens), 3)}t body=${padLeft(formatTokens(s.bodyTokens), 5)}${life}${copies}`
         );
       }
+      if (unused.length > 10) lines.push(c.dim(`    … ${unused.length - 10} more`));
     }
-    if (report.skillAudit.duplicateGroups.length > 0) {
+    if (sa.duplicateGroups.length > 0) {
       lines.push(
         c.yellow(
-          `  Duplicate copies: ${report.skillAudit.duplicateGroups.map((g) => g.name).join(", ")}`
+          `  Duplicate copies: ${sa.duplicateGroups.map((g) => g.name).join(", ")}`
         )
       );
     }
@@ -173,7 +222,7 @@ export function formatTerminalReport(
   }
 
   if (showAll || section === "habits") {
-    lines.push(c.cyan(c.bold("4. HABITS -> SKILL CANDIDATES")));
+    heading(4, "HABITS -> SKILL CANDIDATES", "Prompts and commands you repeat across sessions; good candidates for a reusable skill.");
     lines.push(`  Analyzed ${report.habitMining.analyzedPrompts} user prompts`);
     if (report.habitMining.promptClusters.length === 0) {
       lines.push("  (No recurring prompt clusters met threshold)");
@@ -199,7 +248,7 @@ export function formatTerminalReport(
   }
 
   if (showAll || section === "models") {
-    lines.push(c.cyan(c.bold("5. MODEL TIERING & OFFLOADING")));
+    heading(5, "MODEL TIERING & OFFLOADING", "Simple sessions run on flagship models or high effort could use a cheaper, faster tier.");
     lines.push(
       `  Flagship: ${report.modelRouting.flagshipSessionsCount}/${report.modelRouting.totalSessionsEvaluated} sessions | High/xhigh effort: ${report.modelRouting.xhighSessionsCount}`
     );
@@ -215,7 +264,7 @@ export function formatTerminalReport(
   }
 
   if (showAll) {
-    lines.push(c.cyan(c.bold("6. ACTION PLAN (P0 -> P2)")));
+    heading(6, "ACTION PLAN (P0 -> P2)", "Ordered by priority, then by estimated savings.");
     if (report.recommendations.length === 0) {
       lines.push("  Looks clean! No high-impact issues found.");
     } else {
@@ -226,16 +275,25 @@ export function formatTerminalReport(
             : r.priority === "P1"
               ? c.yellow(`[${r.priority}]`)
               : c.dim(`[${r.priority}]`);
-        lines.push(`  ${pBadge} ${c.bold(r.title)}`);
+        const sav = savingsLabel(r, report.windowDays);
+        lines.push(`  ${pBadge} ${c.bold(r.title)}${sav ? c.green(`  ${sav}`) : ""}`);
         lines.push(`       ${r.impactSummary}`);
-        lines.push(c.dim(`       -> ${r.suggestedAction}`));
+        lines.push(`       ${c.cyan("->")} ${r.suggestedAction}`);
+        const where = targetsLabel(r.targetPaths);
+        if (where) lines.push(c.dim(`       where: ${where}`));
       }
     }
     lines.push("");
   }
 
-  if (report.warnings.length > 0 && showAll) {
-    lines.push(c.dim(`Warnings (${report.warnings.length}): ${report.warnings[0]}`));
+  if (showAll) {
+    const notes = buildDataNotes(report);
+    const { brokenSymlinks } = groupWarnings(report.warnings);
+    lines.push(c.bold("DATA NOTES"));
+    for (const n of notes) lines.push(c.dim(`  - ${n}`));
+    if (brokenSymlinks.length > 0) {
+      lines.push(c.dim(`  - ${brokenSymlinks.length} broken skill symlink(s) skipped (listed in the action plan).`));
+    }
     lines.push("");
   }
 

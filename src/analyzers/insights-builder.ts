@@ -221,10 +221,9 @@ export function buildDeterministicInsights(
       ? `${days[0].date} to ${days[days.length - 1].date}`
       : undefined;
 
-  const activeSkills = report.skillAudit.skills
-    .filter((s) => s.status === "active")
-    .slice(0, 3)
-    .map((s) => s.name);
+  const activeSkills = [
+    ...new Set(report.skillAudit.skills.filter((s) => s.status === "active").map((s) => s.name)),
+  ].slice(0, 3);
 
   const topZombie = report.mcpAudit.servers.find((s) => s.grade === "zombie");
   const topLowRoi = report.mcpAudit.servers.find((s) => s.grade === "low-roi");
@@ -262,7 +261,7 @@ export function buildDeterministicInsights(
       ? `Route ${report.modelRouting.offloadCandidatesCount} simple flagship sessions to light/mid models (~${formatUsd(report.modelRouting.estimatedMonthlySavingsUsd)}/mo).`
       : "",
     report.mcpAudit.zombieCount > 0
-      ? `Disable ${report.mcpAudit.zombieCount} zero-call MCP plugins.`
+      ? `Disable ${report.mcpAudit.zombieCount} zero-call MCP server(s).`
       : "",
   ]
     .filter(Boolean)

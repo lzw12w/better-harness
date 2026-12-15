@@ -66,12 +66,18 @@ const TIER_RATES: Record<ModelTier, RateCard> = {
   },
 };
 
+/** Some gateways encode reasoning effort as a model-name suffix (e.g. "gemini-4-neon-xhigh"). */
+export function inferEffortFromModel(model: string | undefined): string | undefined {
+  const m = (model ?? "").toLowerCase().match(/[-_](xhigh|high|medium|low|minimal)$/);
+  return m ? m[1] : undefined;
+}
+
 export function classifyModelTier(
   model: string | undefined,
   effort?: string
 ): ModelTier {
   const m = (model ?? "").toLowerCase();
-  const e = (effort ?? "").toLowerCase();
+  const e = (effort || inferEffortFromModel(model) || "").toLowerCase();
 
   if (
     /(^|[-_./])(haiku|mini|nano|flash|lite)($|[-_./0-9])/i.test(m)

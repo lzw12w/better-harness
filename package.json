@@ -2,6 +2,13 @@
   "name": "better-harness",
   "version": "0.2.0",
   "description": "Local AI coding agent harness profiler & optimizer for Claude Code, Codex, and Antigravity",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lzw12w/better-harness.git"
+  },
+  "homepage": "https://github.com/lzw12w/better-harness#readme",
+  "bugs": "https://github.com/lzw12w/better-harness/issues",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
@@ -13,7 +20,9 @@
   "files": [
     "dist",
     "skills",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "scripts": {
     "build": "tsc && chmod +x dist/cli.js",

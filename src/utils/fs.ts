@@ -50,6 +50,43 @@ export function extractMcpTransport(entry: unknown): McpTransport | undefined {
   return undefined;
 }
 
+/** True when \`child\` is \`parent\` itself or lives under it (not merely sharing a string prefix). */
+export function isWithinPath(child: string | undefined, parent: string): boolean {
+  if (!child) return false;
+  const base = parent.length > 1 ? parent.replace(/[\\/]+$/, "") : parent;
+  if (child === base) return true;
+  return child.startsWith(base.endsWith(path.sep) ? base : base + path.sep);
+}
+
+// Vision models bill an image at roughly 1.1-1.6K tokens regardless of its base64 size,
+// so counting raw base64 characters would wildly overstate tool output volume.
+export const IMAGE_TOKEN_ESTIMATE = 1600;
+const IMAGE_CHAR_EQUIVALENT = Math.round(IMAGE_TOKEN_ESTIMATE * 3.8);
+
+/** Character-equivalent size of a tool result, with image blocks counted at their token cost. */
+export function measureToolOutputChars(content: unknown): number {
+  if (content === null || content === undefined) return 0;
+  if (typeof content === "string") return content.length;
+  if (Array.isArray(content)) {
+    let sum = 0;
+    for (const item of content) sum += measureToolOutputChars(item);
+    return sum;
+  }
+  if (typeof content === "object") {
+    const obj = content as Record<string, unknown>;
+    const type = typeof obj.type === "string" ? obj.type : "";
+    if (type === "image" || type === "input_image" || type === "image_url") {
+      return IMAGE_CHAR_EQUIVALENT;
+    }
+    if (typeof obj.text === "string" && (type === "text" || type === "input_text" || type === "output_text")) {
+      return obj.text.length;
+    }
+    if (Array.isArray(obj.content)) return measureToolOutputChars(obj.content);
+    return JSON.stringify(obj).length;
+  }
+  return String(content).length;
+}
+
 export function safeReadText(filePath: string): string | null {
   try {
     if (!fs.existsSync(filePath)) return null;

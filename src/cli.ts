@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { collectHarnessData } from "./adapters/index.js";
 import { runFullAudit } from "./analyzers/index.js";
@@ -23,7 +24,14 @@ import { formatTerminalReport } from "./formatters/terminal.js";
 import type { AgentId } from "./types.js";
 import { safeReadJson } from "./utils/fs.js";
 
-const VERSION = "0.2.0";
+const VERSION = readPackageVersion();
+
+function readPackageVersion(): string {
+  const pkg = safeReadJson<{ version?: string }>(
+    fileURLToPath(new URL("../package.json", import.meta.url))
+  );
+  return pkg?.version ?? "0.0.0";
+}
 
 function printHelp(): void {
   const help = `

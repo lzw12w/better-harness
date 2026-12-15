@@ -24,9 +24,11 @@ export function buildRecommendations(inputs: {
     const topZombies = zombies.slice(0, 4);
     const wasteTokens = zombies.reduce((a, s) => a + s.estimatedWasteTokens, 0);
     const wasteUsd = zombies.reduce((a, s) => a + s.estimatedWasteUsd, 0);
+    // A P0 should rest on measured schema sizes, not the per-server fallback guess.
+    const anyMeasured = zombies.some((z) => !z.schemaEstimated);
     recs.push({
       id: "mcp-zombies",
-      priority: wasteTokens > 100_000 ? "P0" : "P1",
+      priority: wasteTokens > 100_000 && anyMeasured ? "P0" : "P1",
       category: "mcp",
       title: `Disable ${zombies.length} unused (zombie) MCP server(s)`,
       impactSummary: `0 calls in window while injecting schema across turns (~${formatTokens(wasteTokens)} wasted context tokens)`,
@@ -36,7 +38,7 @@ export function buildRecommendations(inputs: {
         ...new Set(topZombies.map((z) => z.configPath).filter(Boolean) as string[]),
       ],
       actionType: "disable-mcp",
-      suggestedAction: `Disable or move to project-only scope: ${topZombies.map((z) => `${z.agent}:${z.name}`).join(", ")}`,
+      suggestedAction: `Disable or move to project-only scope: ${topZombies.map((z) => `${z.agent}:${z.name}`).join(", ")}${zombies.length > topZombies.length ? ` (+${zombies.length - topZombies.length} more)` : ""}`,
     });
   }
 
@@ -46,7 +48,7 @@ export function buildRecommendations(inputs: {
   for (const s of noisyOrLowRoi.slice(0, 3)) {
     recs.push({
       id: `mcp-${s.grade}-${s.agent}-${s.name}`,
-      priority: s.estimatedWasteTokens > 200_000 ? "P0" : "P1",
+      priority: s.estimatedWasteTokens > 200_000 && !s.schemaEstimated ? "P0" : "P1",
       category: "mcp",
       title:
         s.grade === "noisy"
@@ -55,7 +57,7 @@ export function buildRecommendations(inputs: {
       impactSummary:
         s.grade === "noisy"
           ? `${s.callCount} calls averaging ${formatTokens(s.avgResponseTokens)} tokens/response`
-          : `${s.callCount} calls vs ~${formatTokens(s.estimatedSchemaTaxTokens)} schema tax tokens`,
+          : `${s.callCount} calls vs ~${formatTokens(s.estimatedSchemaTaxTokens)} schema tax tokens${s.schemaEstimated ? " (schema size estimated; run with --probe-mcp to measure)" : ""}`,
       estimatedTokenSavings: s.estimatedWasteTokens,
       estimatedUsdSavings: s.estimatedWasteUsd,
       targetPaths: s.configPath ? [s.configPath] : [],
@@ -64,6 +66,42 @@ export function buildRecommendations(inputs: {
         s.grade === "noisy"
           ? `Prefer targeted parameters / CLI alternatives instead of dumping full payloads from ${s.name}.`
           : `Enable ${s.name} only in workspaces that actively use it.`,
+    });
+  }
+
+  const idlePlugins = mcpAudit.servers.filter((s) => s.grade === "idle");
+  if (idlePlugins.length > 0) {
+    recs.push({
+      id: "mcp-idle-plugins",
+      priority: "P2",
+      category: "mcp",
+      title: `Review ${idlePlugins.length} plugin(s) with no tool calls in this window`,
+      impactSummary:
+        "Their tool schemas are not stored on disk, so the per-turn cost cannot be measured; disabling unused ones removes whatever they inject.",
+      estimatedTokenSavings: 0,
+      estimatedUsdSavings: 0,
+      targetPaths: [
+        ...new Set(idlePlugins.map((p) => p.configPath).filter(Boolean) as string[]),
+      ],
+      actionType: "disable-plugin",
+      suggestedAction: `Set enabled = false for plugins you do not use: ${idlePlugins.map((p) => `${p.agent}:${p.name}`).join(", ")}`,
+    });
+  }
+
+  const brokenLinks = skillAudit.brokenSymlinks ?? [];
+  if (brokenLinks.length > 0) {
+    recs.push({
+      id: "skills-broken-symlinks",
+      priority: "P2",
+      category: "skill",
+      title: `Remove ${brokenLinks.length} broken skill symlink(s)`,
+      impactSummary:
+        "These links point at skills that no longer exist; agents skip them, but they hide which skills are really installed.",
+      estimatedTokenSavings: 0,
+      estimatedUsdSavings: 0,
+      targetPaths: brokenLinks,
+      actionType: "remove-broken-symlinks",
+      suggestedAction: `Delete the dangling links (e.g. rm ${brokenLinks.slice(0, 2).map((p) => JSON.stringify(p)).join(" ")}${brokenLinks.length > 2 ? " …" : ""}).`,
     });
   }
 

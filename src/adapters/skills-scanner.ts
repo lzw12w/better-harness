@@ -12,8 +12,9 @@ interface SkillRoot {
 export function scanInstalledSkills(
   homeDir: string,
   options?: { projectDir?: string; agents?: AgentId[] }
-): { skills: InstalledSkill[]; warnings: string[] } {
+): { skills: InstalledSkill[]; brokenLinks: string[]; warnings: string[] } {
   const warnings: string[] = [];
+  const brokenLinks: string[] = [];
   const enabledAgents = new Set<AgentId>(
     options?.agents ?? ["claude", "codex", "antigravity"]
   );
@@ -90,6 +91,7 @@ export function scanInstalledSkills(
         realPath = fs.realpathSync(mountPath);
       } catch {
         warnings.push(`Broken skill symlink: ${mountPath}`);
+        if (isSymlink) brokenLinks.push(mountPath);
         continue;
       }
 
@@ -142,6 +144,7 @@ export function scanInstalledSkills(
     skills: Array.from(byRealPath.values()).sort((a, b) =>
       a.name.localeCompare(b.name)
     ),
+    brokenLinks,
     warnings,
   };
 }

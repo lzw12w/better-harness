@@ -176,6 +176,7 @@ export function analyzeSkillAudit(data: CollectedHarnessData): SkillAuditReport 
     duplicateGroups,
     unusedCatalogTaxPerTurn,
     estimatedUnusedCatalogTokens,
+    brokenSymlinks: data.brokenSkillLinks ?? [],
     skills,
   };
 }

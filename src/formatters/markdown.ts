@@ -1,5 +1,11 @@
 import type { AgentId, FullAuditReport } from "../types.js";
 import { formatPercent, formatTokens, formatUsd } from "../utils/tokens.js";
+import {
+  buildDataNotes,
+  groupUnusedSkills,
+  groupWarnings,
+  monthlyUsdSavings,
+} from "./shared.js";
 
 export type ReportSection = "audit" | "tokens" | "mcp" | "skills" | "habits" | "models";
 
@@ -29,6 +35,16 @@ export function formatMarkdownReport(
     `- **Est. Monthly Savings**: ~${formatUsd(report.summary.estimatedMonthlySavingsUsd)}/mo`
   );
   lines.push("");
+
+  if (showAll && report.recommendations.length > 0) {
+    lines.push("### Start here");
+    lines.push("");
+    report.recommendations.slice(0, 3).forEach((r, i) => {
+      const usd = monthlyUsdSavings(r, report.windowDays);
+      lines.push(`${i + 1}. **${mdEscape(r.title)}**${usd >= 0.01 ? ` (~${formatUsd(usd)}/mo)` : ""}: ${mdEscape(r.suggestedAction)}`);
+    });
+    lines.push("");
+  }
 
   if (showAll || section === "tokens") {
     lines.push("## 1. Token Attribution");
@@ -88,14 +104,14 @@ export function formatMarkdownReport(
       lines.push("_No configured or observed MCP servers found._");
     } else {
       lines.push(
-        `Summary: **${report.mcpAudit.zombieCount}** zombie, **${report.mcpAudit.lowRoiCount}** low-ROI, **${report.mcpAudit.noisyCount}** noisy.`
+        `Summary: **${report.mcpAudit.zombieCount}** zombie, **${report.mcpAudit.lowRoiCount}** low-ROI, **${report.mcpAudit.noisyCount}** noisy, **${report.mcpAudit.idleCount ?? 0}** idle plugin(s) (schema size unknown). \`*\` = estimated schema size.`
       );
       lines.push("");
       lines.push("| Agent | Server | Grade | Source | Tools | Schema/Turn | Schema Tax | Calls | Avg Resp |");
       lines.push("|---|---|---|---|---:|---:|---:|---:|---:|");
       for (const m of report.mcpAudit.servers) {
         lines.push(
-          `| ${m.agent} | \`${mdEscape(m.name)}\` | **${m.grade}** | ${m.probeStatus} | ${m.toolCount} | ${formatTokens(m.schemaTokensEstimate)}${m.schemaEstimated ? "*" : ""} | ${formatTokens(m.estimatedSchemaTaxTokens)} | ${m.callCount} | ${formatTokens(m.avgResponseTokens)} |`
+          `| ${m.agent} | \`${mdEscape(m.name)}\` | **${m.grade}** | ${m.grade === "idle" ? "n/a" : m.probeStatus} | ${m.toolCount} | ${m.grade === "idle" ? "?" : `${formatTokens(m.schemaTokensEstimate)}${m.schemaEstimated ? "*" : ""}`} | ${formatTokens(m.estimatedSchemaTaxTokens)} | ${m.callCount} | ${formatTokens(m.avgResponseTokens)} |`
         );
       }
     }
@@ -110,15 +126,15 @@ export function formatMarkdownReport(
     );
     lines.push("");
 
-    const unused = report.skillAudit.skills.filter((s) => s.status === "unused");
+    const unused = groupUnusedSkills(report.skillAudit.skills);
     if (unused.length > 0) {
       lines.push("### Unused Skills (0 triggers in window)");
       lines.push("");
-      lines.push("| Skill | Catalog Tok | Body Tok | Lifetime Uses | Real Path |");
-      lines.push("|---|---:|---:|---:|---|");
+      lines.push("| Skill | Copies | Catalog Tok | Body Tok | Lifetime Uses | Real Path |");
+      lines.push("|---|---:|---:|---:|---:|---|");
       for (const s of unused.slice(0, 20)) {
         lines.push(
-          `| \`${mdEscape(s.name)}\` | ${s.catalogTokens} | ${s.bodyTokens} | ${s.lifetimeTriggers ?? 0} | \`${mdEscape(s.realPath)}\` |`
+          `| \`${mdEscape(s.name)}\` | ${s.copies} | ${s.catalogTokens} | ${s.bodyTokens} | ${s.lifetimeTriggers} | ${s.paths.map((p) => `\`${mdEscape(p)}\``).join("<br>")} |`
         );
       }
       lines.push("");
@@ -194,7 +210,12 @@ export function formatMarkdownReport(
     lines.push("## 6. Prioritized Action Plan");
     lines.push("");
     for (const r of report.recommendations) {
-      lines.push(`- **[${r.priority}] (${r.category}) ${r.title}**`);
+      const usd = monthlyUsdSavings(r, report.windowDays);
+      const sav = [
+        usd >= 0.01 ? `~${formatUsd(usd)}/mo` : "",
+        r.estimatedTokenSavings > 0 ? `~${formatTokens(r.estimatedTokenSavings)} tokens` : "",
+      ].filter(Boolean).join(", ");
+      lines.push(`- **[${r.priority}] (${r.category}) ${r.title}**${sav ? ` (${sav})` : ""}`);
       lines.push(`  - Impact: ${r.impactSummary}`);
       lines.push(`  - Action: ${r.suggestedAction}`);
       if (r.targetPaths.length > 0) {
@@ -204,9 +225,15 @@ export function formatMarkdownReport(
     lines.push("");
   }
 
-  if (report.warnings.length > 0) {
-    lines.push("## Warnings");
-    for (const w of report.warnings) lines.push(`- ${w}`);
+  if (showAll || report.warnings.length > 0) {
+    lines.push("## Data Notes");
+    lines.push("");
+    for (const n of buildDataNotes(report)) lines.push(`- ${n}`);
+    const { brokenSymlinks } = groupWarnings(report.warnings);
+    if (brokenSymlinks.length > 0) {
+      lines.push(`- ${brokenSymlinks.length} broken skill symlink(s) skipped:`);
+      for (const p of brokenSymlinks) lines.push(`  - \`${p}\``);
+    }
     lines.push("");
   }
 
